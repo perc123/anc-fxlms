@@ -198,3 +198,27 @@ noise, the measured value differs from the true one by less than 0.01 dB.
 - 5 seeds per condition; standard deviations are sample estimates from 5 runs.
 - The LMS step-size results come from a direct-error identification setup,
   not from acoustic ANC.
+
+## C++ performance
+
+Measured with `cpp/build/bench_fxlms` (Release build): 262,144 samples,
+15 repetitions, median ns/sample; real-time load relative to one sample
+period at 48 kHz (20.8 µs); block statistics over 64-sample blocks (1.33 ms).
+
+Machine: MacBook Air (Mac16,12), Apple M4, macOS 26.4.1, Apple clang
+21.0.0 (arm64-apple-darwin25.4.0). Other applications closed.
+
+| L | ns/sample (protected) | Load @ 48 kHz | Safety overhead | p99 block (64 samples) |
+|---|---|---|---|---|
+| 8 | 23.0 | 0.11% | 24% | 2 µs (0.1%) |
+| 32 | 56.9 | 0.27% | 6% | 4 µs (0.3%) |
+| 128 | 215.6 | 1.03% | 6% | 17 µs (1.3%) |
+| 256 | 431.4 | 2.07% | 9% | 35 µs (2.6%) |
+
+Python streaming reference (`experiments/bench_python_streaming.py`, float32,
+L = 32): 4397 ns/sample, about 77× slower than C++. Python's cost is
+roughly independent of L: it is dominated by per-call interpreter overhead.
+
+The maximum block time is not reported as an algorithm property: on a
+desktop OS a normal thread has no scheduling guarantee, so the maximum
+reflects preemption, not the controller.
