@@ -19,6 +19,7 @@ target_compile_options(anc_cli PRIVATE -Wall -Wextra -Wpedantic)
 
 add_executable(bench_fxlms bench/bench_fxlms.cpp)
 target_link_libraries(bench_fxlms PRIVATE anc_fxlms)
+target_compile_options(bench_fxlms PRIVATE -Wall -Wextra -Wpedantic)
 
 # ---------------------------------------------------------------------------
 # Tests (run with: ctest --test-dir <build-dir> --output-on-failure)
