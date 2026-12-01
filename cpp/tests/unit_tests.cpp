@@ -364,11 +364,14 @@ TEST_CASE("ScopedFlushDenormals flushes subnormals inside its scope only") {
     volatile float factor = 0.01f;
 
     const float before = normal * factor;
-    float inside = 1.0f;
+    // volatile store: the multiply must complete before the guard restores the
+    // mode (the compiler may otherwise sink it past the destructor).
+    volatile float inside_v = 1.0f;
     {
         anc::ScopedFlushDenormals no_denormals;
-        inside = normal * factor;
+        inside_v = normal * factor;
     }
+    const float inside = inside_v;
     const float after = normal * factor;
 
     CHECK(before != 0.0f);   // subnormal, but not zero
