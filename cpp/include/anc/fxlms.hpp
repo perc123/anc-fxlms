@@ -44,7 +44,7 @@ struct Limits {
 // diverged state. From then on process() returns 0 (silence for the
 // secondary speaker) and changes no state, apart from the call counter
 // samples_processed(), until reset(). If the weight check
-// fails, the weights are restored to their values before that update.
+// fails, the weights keep their values from before that update.
 // process() never allocates and never throws.
 //
 // The plant model is not part of this class.
@@ -57,7 +57,13 @@ public:
           std::size_t secondary_delay_estimate = 0,
           Limits limits = {});
 
-    float process(float x, float e);
+    float process(float x, float e) noexcept;
+
+    // Processes n samples: y[i] = process(x[i], e[i]) for i = 0 .. n-1.
+    // Identical results to n single calls; intended for audio callbacks.
+    // x, e and y must each hold n floats; y may not alias x or e.
+    // Never allocates, never throws.
+    void process_block(const float* x, const float* e, float* y, std::size_t n) noexcept;
 
     void reset();
 
@@ -81,7 +87,6 @@ private:
     double max_weight_norm_sq_;   // double: squaring a float limit can overflow
 
     std::vector<float> weights_;
-    std::vector<float> previous_weights_;
     History x_hist_;
     History xf_hist_;
     History s_in_hist_;
