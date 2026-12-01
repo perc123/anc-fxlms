@@ -1,5 +1,88 @@
 # Results
 
+All experiments run at 2 kHz with a 32-tap controller and 5 seeds unless stated otherwise. Each section names its config file; outputs are written to `results/<experiment>/` and figures to `docs/figures/`.
+
+Contents:
+
+- [Baseline experiments (Steps 1 to 4)](#baseline-experiments-steps-1-to-4): fixed FIR, LMS, FxLMS, benchmark. Idealised noise-free sensor.
+- [Measurement floor](#measurement-floor-true-vs-measured-attenuation): sensor noise, true vs measured attenuation, revised conclusions.
+- [C++ performance](#c-performance): timing of the C++ port.
+
+## Baseline experiments (Steps 1 to 4)
+
+These runs use an idealised, noise-free error sensor. Values above roughly 60 dB are not physically measurable; see the measurement-floor section for the realistic picture. The four steps below stay well under that level, so their numbers are unaffected by a 60 dB sensor floor (see [Not re-run with sensor noise](#not-re-run-with-sensor-noise)).
+
+Unless stated otherwise the signal is a 4 s mixture of 80, 120 and 160 Hz tones plus white noise (std 0.03), and the first 0.5 s are excluded from the evaluation.
+
+### Step 1: fixed FIR controller (offline least squares)
+
+Config: `configs/step1_fixed.yaml`.
+
+| Quantity | Value |
+|---|---|
+| Disturbance RMS | 0.522 |
+| Residual RMS | 0.0313 |
+| Attenuation | 24.45 dB |
+
+![Step 1 power spectral density](figures/step1_psd.png)
+
+The tones are cancelled almost completely; the limit comes from the broadband noise. The primary path has no delay while the secondary path adds 2 samples, so cancelling the broadband part would require seeing two samples into the future. A causal controller cannot, which caps the attenuation near 26.5 dB for this signal. This fixed solution is the reference the adaptive controllers are compared against.
+
+### Step 2: LMS (direct-error system identification)
+
+Config: `configs/step2_lms.yaml`, μ = 0.001.
+
+This is not acoustic ANC: there is no secondary path. The adaptive filter learns the primary path from the reference (e[n] = d[n] − y[n]).
+
+Prediction-error reduction on the tone mixture: 15.41 dB.
+
+![Step 2 LMS learning curve](figures/step2_lms_learning_curve.png)
+
+Signal variants (`configs/step2_signal_variants.yaml`):
+
+| Reference signal | Prediction-error reduction |
+|---|---|
+| Single tone | 84.21 dB (identical across seeds: deterministic signal) |
+| Multi-tone | 15.59 dB (identical across seeds) |
+| White noise | 7.74 ± 0.11 dB |
+| Band-limited noise | 11.46 ± 0.26 dB |
+
+Predictable tonal signals are far easier to model than broadband noise. The single-tone figure is idealised and says nothing about broadband performance.
+
+Instability (`configs/step2_lms_unstable.yaml`): at μ = 0.001 all runs complete; at μ = 0.5 all 5 runs diverge, detected after 43 ms on average, each by the weight-norm limit. The step-size sweeps, including the noisy versions, are in [Finding 3](#finding-3-lms-step-size).
+
+### Step 3: FxLMS with secondary-path mismatch
+
+Config: `configs/step3_fxlms_mismatch.yaml`, μ = 0.005.
+
+| Quantity | Value |
+|---|---|
+| Evaluation attenuation (0.5–4 s) | 18.84 dB |
+| Steady-state attenuation (final 20%) | 24.37 dB |
+| Operational convergence time | 3.0 s |
+
+![Step 3 FxLMS learning curve](figures/step3_fxlms_mismatch_learning_curve.png)
+
+The evaluation figure includes the adaptation transient; once adapted, FxLMS reaches the level of the fixed FIR solution. The causality and phase-error sweeps of Step 3 are reported with sensor noise in [Finding 1](#finding-1-causality-sweep) and [Finding 2](#finding-2-secondary-path-phase-error); their noise-free results are kept in `results/step3_causality_sweep/` and `results/step3_phase_error_sweep/`.
+
+### Step 4: benchmark
+
+Config: `configs/benchmark.yaml`. The fixed FIR is trained on a separate sequence and evaluated on a held-out one; FxLMS adapts online on the evaluation sequence. Mean ± std over 5 seeds.
+
+| Method | Evaluation attenuation | Steady-state attenuation | Convergence time |
+|---|---|---|---|
+| No control | 0.00 dB | 0.00 dB | — |
+| Fixed FIR | 24.43 ± 0.11 dB | 24.40 ± 0.14 dB | — |
+| FxLMS, matched Ŝ | 18.98 ± 0.04 dB | 24.27 ± 0.16 dB | 2.90 ± 0.14 s |
+| FxLMS, mismatched Ŝ | 18.79 ± 0.04 dB | 24.23 ± 0.16 dB | 2.90 ± 0.14 s |
+
+![Step 4 benchmark](figures/step4_benchmark.png)
+
+- The fixed FIR gives the best evaluation figure because it needs no adaptation time.
+- Once converged, both FxLMS variants come within about 0.2 dB of the fixed FIR, while keeping the ability to adapt online.
+- The tested secondary-path mismatch costs about 0.2 dB in evaluation and 0.04 dB in steady state.
+- The convergence-time metric makes the transient cost of adaptation measurable.
+
 ## Measurement floor: true vs measured attenuation
 
 ### Why this section exists
@@ -198,19 +281,6 @@ noise, the measured value differs from the true one by less than 0.01 dB.
 - 5 seeds per condition; standard deviations are sample estimates from 5 runs.
 - The LMS step-size results come from a direct-error identification setup,
   not from acoustic ANC.
-
-## Why Step 1 stops at about 24.5 dB
-
-The tones are cancelled almost completely (see `docs/figures/step1_psd.png`,
-where the three peaks drop by roughly 50 dB). The limit comes from the white
-noise. The primary path has no delay (its first tap is 0.80) while the
-secondary path adds 2 samples, so the controller would need to see two samples
-into the future to cancel the broadband part of the noise. A causal controller
-cannot, and the sinusoids are the only part predictable enough to cancel. The
-unpredictable noise through the primary path has an RMS of about 0.025 against
-a 0.52 total, which caps the attenuation near 26.5 dB. The fit also redistributes
-noise: the residual PSD is a few dB above the primary PSD between roughly 200
-and 600 Hz.
 
 ## C++ performance
 
