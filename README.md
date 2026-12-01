@@ -77,6 +77,8 @@ cpp/                  C++ port of the FxLMS controller + S_hat filter (CMake)
   bench/              bench_fxlms: ns/sample, safety overhead and
                       block-time percentiles
 docs/                 algorithm_specification.md, results.md, figures/
+app/                  JUCE application for the rig (separate CMake project,
+                      JUCE as a git submodule, AGPLv3)
 realtime/             Placeholders for secondary-path measurement and live
                       ANC (empty files, not implemented yet)
 .github/workflows/    CI: build the C++ port, run CTest and pytest
@@ -260,6 +262,25 @@ drift, with an absolute floor of 1e-7. The C++ golden runner
 (`anc_golden_tests`) checks the same files without Python. The files are the
 contract: regenerate them only deliberately, with
 `python -m anc.golden --write`.
+
+## Real-time app (JUCE)
+
+`app/` is a separate JUCE application (ANC Rig) for the physical rig: it opens
+the audio interface, shows input peak levels for the error microphone and the
+loopback channel, and plays a safety-limited test tone on a chosen output with
+a stop button. The audio callback is lock-free and talks to the GUI only
+through atomics. It does not run the controller yet; secondary-path
+measurement and live ANC are the next steps (see Project status). `cpp/` and
+CI never need JUCE.
+
+```bash
+git submodule update --init app/JUCE      # once, after cloning
+cmake -S app -B app/build
+cmake --build app/build --config Release
+```
+
+Licence: the core (`anc/`, `cpp/`, `experiments/`, docs) is MIT. `app/` is
+AGPLv3 because it uses JUCE under the AGPLv3.
 
 ## Tests
 

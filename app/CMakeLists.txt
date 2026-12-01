@@ -19,6 +19,7 @@ juce_add_gui_app(AncRig
 target_sources(AncRig
     PRIVATE
         Source/Main.cpp
+        Source/MainComponent.cpp
         Source/RigEngine.cpp)
 
 target_compile_definitions(AncRig
