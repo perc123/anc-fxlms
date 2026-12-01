@@ -26,6 +26,7 @@
 
 #include "anc/fxlms.hpp"
 #include "anc/history.hpp"
+#include "anc/denormals.hpp"
 
 namespace {
 
@@ -34,9 +35,26 @@ using Clock = std::chrono::steady_clock;
 constexpr double kSampleRateHz = 48000.0;
 constexpr double kSamplePeriodNs = 1e9 / kSampleRateHz;  // 20833 ns
 
-// The unprotected FxLMS; no checks, no backup copy, no norm.
-// Used only to measure what the checks cost.
+// Same dot product as src/fxlms.cpp (eight partial sums), so both variants
+// do identical arithmetic and differ only in the safety checks.
+float dot(const float* a, const float* b, std::size_t n) {
+    float acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    std::size_t k = 0;
+    for (; k + 8 <= n; k += 8) {
+        for (std::size_t j = 0; j < 8; ++j) {
+            acc[j] += a[k + j] * b[k + j];
+        }
+    }
+    float tail = 0.0f;
+    for (; k < n; ++k) {
+        tail += a[k] * b[k];
+    }
+    return ((acc[0] + acc[4]) + (acc[1] + acc[5])) +
+           ((acc[2] + acc[6]) + (acc[3] + acc[7])) + tail;
+}
 
+// The controller without the Lesson 4 checks: no input checks, no backup
+// copy, no norm, no output check. Used only to measure what the checks cost.
 class UnprotectedFxLMS {
 public:
     UnprotectedFxLMS(std::size_t length, float mu, std::vector<float> s_hat,
@@ -48,20 +66,13 @@ public:
     float process(float x, float e) {
         x_hist_.push(x);
         s_in_hist_.push(x);
-        float xf = 0.0f;
-        for (std::size_t k = 0; k < s_hat_.size(); ++k) {
-            xf += s_hat_[k] * s_in_hist_.at(delay_ + k);
-        }
-        xf_hist_.push(xf);
+        xf_hist_.push(dot(s_hat_.data(), s_in_hist_.window() + delay_, s_hat_.size()));
         const float step = mu_ * e;
+        const float* xf = xf_hist_.window();
         for (std::size_t k = 0; k < length_; ++k) {
-            weights_[k] -= step * xf_hist_.at(k);
+            weights_[k] -= step * xf[k];
         }
-        float y = 0.0f;
-        for (std::size_t k = 0; k < length_; ++k) {
-            y += weights_[k] * x_hist_.at(k);
-        }
-        return y;
+        return dot(weights_.data(), x_hist_.window(), length_);
     }
 
 private:
@@ -242,6 +253,34 @@ int main(int argc, char** argv) {
             100.0 * (p.median_ns_per_sample / u.median_ns_per_sample - 1.0);
         std::cout << std::setw(7) << "" << "  safety overhead: " << std::setprecision(0)
                   << overhead << "%\n";
+    }
+
+    // Denormal stress: the same signals scaled into the subnormal range,
+    // as happens when an input fades towards silence.
+    {
+        std::vector<float> x_tiny(x), e_tiny(e);
+        for (std::size_t i = 0; i < samples; ++i) {
+            x_tiny[i] *= 1.0e-38f;
+            e_tiny[i] *= 1.0e-38f;
+        }
+        anc::FxLMS plain(32, mu, s_hat, delay);
+        const Result slow = measure(plain, x_tiny, e_tiny, reps, block);
+
+        Result fast{};
+        {
+            anc::ScopedFlushDenormals no_denormals;
+            anc::FxLMS flushed(32, mu, s_hat, delay);
+            fast = measure(flushed, x_tiny, e_tiny, reps, block);
+        }
+        sink += slow.checksum + fast.checksum;
+
+        std::cout << "\nDenormal stress, L = 32 (signals scaled by 1e-38):\n"
+                  << "  without flush-to-zero: " << std::setprecision(1)
+                  << slow.median_ns_per_sample << " ns/sample\n"
+                  << "  with ScopedFlushDenormals: " << fast.median_ns_per_sample
+                  << " ns/sample"
+                  << (anc::ScopedFlushDenormals::supported() ? "" : " (not supported here)")
+                  << "\n";
     }
 
     std::cout << "\n(checksum " << std::setprecision(3) << sink << ")\n";

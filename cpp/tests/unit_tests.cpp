@@ -5,9 +5,11 @@
 #include <cmath>
 #include <limits>
 #include <vector>
+#include <algorithm>
 
 #include "anc/fxlms.hpp"
 #include "anc/history.hpp"
+#include "anc/denormals.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -286,6 +288,92 @@ TEST_CASE("Fault names match the Python twin") {
     CHECK(std::string(anc::to_string(anc::Fault::WeightsNotFinite)) == "weights_not_finite");
     CHECK(std::string(anc::to_string(anc::Fault::WeightNormLimit)) == "weight_norm_limit");
     CHECK(std::string(anc::to_string(anc::Fault::OutputNotFinite)) == "output_not_finite");
+}
+
+// ---------------------------------------------------------------------------
+// Real-time preparation (Lesson 7)
+// ---------------------------------------------------------------------------
+
+TEST_CASE("History window matches at() and stays contiguous across wrap-around") {
+    anc::History h(4);
+    for (int value = 1; value <= 11; ++value) {   // wraps around twice
+        h.push(static_cast<float>(value));
+        const float* window = h.window();
+        for (std::size_t k = 0; k < h.size(); ++k) {
+            CHECK(window[k] == h.at(k));
+        }
+    }
+    // Newest first: 11, 10, 9, 8.
+    CHECK(h.window()[0] == 11.0f);
+    CHECK(h.window()[3] == 8.0f);
+}
+
+TEST_CASE("process_block is bit-identical to single process() calls") {
+    const std::size_t n = 1000;
+    std::vector<float> x(n), e(n), y_block(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        x[i] = std::sin(0.05f * static_cast<float>(i));
+        e[i] = 0.3f * std::cos(0.11f * static_cast<float>(i));
+    }
+
+    anc::FxLMS single(32, 0.01f, {0.66f, 0.0f, 0.23f, 0.0f, -0.03f}, 2);
+    anc::FxLMS block(32, 0.01f, {0.66f, 0.0f, 0.23f, 0.0f, -0.03f}, 2);
+
+    // Uneven block sizes, as an audio host may deliver.
+    std::size_t start = 0;
+    const std::size_t sizes[] = {1, 64, 7, 128, 300};
+    std::size_t s = 0;
+    while (start < n) {
+        const std::size_t count = std::min(sizes[s++ % 5], n - start);
+        block.process_block(&x[start], &e[start], &y_block[start], count);
+        start += count;
+    }
+
+    bool identical = true;
+    for (std::size_t i = 0; i < n; ++i) {
+        identical = identical && (single.process(x[i], e[i]) == y_block[i]);
+    }
+    CHECK(identical);
+    CHECK(single.weights() == block.weights());
+}
+
+TEST_CASE("process_block latches a fault in the middle of a block") {
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float x[] = {1.0f, 1.0f, 1.0f, 1.0f};
+    const float e[] = {0.5f, nan, 0.5f, 0.5f};
+    float y[] = {9.0f, 9.0f, 9.0f, 9.0f};
+
+    anc::FxLMS controller(2, 0.1f, {1.0f});
+    controller.process_block(x, e, y, 4);
+
+    CHECK(y[0] != 0.0f);
+    CHECK(y[1] == 0.0f);
+    CHECK(y[2] == 0.0f);
+    CHECK(y[3] == 0.0f);
+    CHECK(controller.fault() == anc::Fault::NonFiniteInput);
+    CHECK(controller.fault_sample() == 1);
+}
+
+TEST_CASE("ScopedFlushDenormals flushes subnormals inside its scope only") {
+    if (!anc::ScopedFlushDenormals::supported()) {
+        return;   // no-op platform: nothing to check
+    }
+    // 1e-38 is a normal float; 1e-38 * 0.01 = 1e-40 is subnormal.
+    // volatile stops the compiler from computing the product at build time.
+    volatile float normal = 1.0e-38f;
+    volatile float factor = 0.01f;
+
+    const float before = normal * factor;
+    float inside = 1.0f;
+    {
+        anc::ScopedFlushDenormals no_denormals;
+        inside = normal * factor;
+    }
+    const float after = normal * factor;
+
+    CHECK(before != 0.0f);   // subnormal, but not zero
+    CHECK(inside == 0.0f);   // flushed
+    CHECK(after != 0.0f);    // previous mode restored
 }
 
 int main() { return anc_test::run_all(); }

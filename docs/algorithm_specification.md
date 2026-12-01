@@ -101,6 +101,8 @@ The caller supplies e[n], which reflects outputs up to y[n−1].
 3. Update w with e[n] (section 4).
 4. Return y[n] = w · x_hist.
 
+`process_block(x, e, y, n)` is defined as n consecutive `process()` calls.
+
 ### 5.3 Relationship between the two orders
 
 - Both apply the same update with the same pairing (e[n] with x'[n]).
@@ -123,7 +125,7 @@ The caller supplies e[n], which reflects outputs up to y[n−1].
 | Implementation | Type | Accumulation order |
 |---|---|---|
 | Python (both) | float64 | NumPy dot product |
-| C++ | float32 | k = 0, 1, ..., K−1 |
+| C++ | float32 | eight interleaved partial sums, combined pairwise (`dot()` in `fxlms.cpp`) |
 
 **Precision decision (open).** The C++ port currently uses float32. Rationale:
 measured on the golden vectors, float32 drift from float64 is −106 to −110 dB relative
@@ -169,8 +171,8 @@ Checks, in order:
 1. x[n] and e[n] finite; |e[n]| ≤ max_abs_error. Checked before any state
    change.
 2. After the update: the squared weight norm is finite and
-   ‖w‖² ≤ max_weight_norm². On failure the weights are restored to their
-   values before the update.
+   ‖w‖² ≤ max_weight_norm². On failure the weights are left unchanged (the
+   update is validated before it is applied).
 3. y[n] finite.
 
 The first failed check latches the controller: `fault` and `fault_sample`
@@ -182,6 +184,11 @@ state (only the call counter `samples_processed` keeps counting), and only `rese
 Fault names are identical in both languages: `none`, `non_finite_input`,
 `error_limit`, `weights_not_finite`, `weight_norm_limit`,
 `output_not_finite`.
+
+## 9. Real-time use
+
+One `ScopedFlushDenormals` guard per callback, and one `process_block()` call
+per callback. Neither performs any allocation or throws an exception.
 
 ## Appendix: direct-error LMS (not ported)
 
