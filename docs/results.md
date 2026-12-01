@@ -199,6 +199,19 @@ noise, the measured value differs from the true one by less than 0.01 dB.
 - The LMS step-size results come from a direct-error identification setup,
   not from acoustic ANC.
 
+## Why Step 1 stops at about 24.5 dB
+
+The tones are cancelled almost completely (see `docs/figures/step1_psd.png`,
+where the three peaks drop by roughly 50 dB). The limit comes from the white
+noise. The primary path has no delay (its first tap is 0.80) while the
+secondary path adds 2 samples, so the controller would need to see two samples
+into the future to cancel the broadband part of the noise. A causal controller
+cannot, and the sinusoids are the only part predictable enough to cancel. The
+unpredictable noise through the primary path has an RMS of about 0.025 against
+a 0.52 total, which caps the attenuation near 26.5 dB. The fit also redistributes
+noise: the residual PSD is a few dB above the primary PSD between roughly 200
+and 600 Hz.
+
 ## C++ performance
 
 Measured with `cpp/build/bench_fxlms` (Release build): 262,144 samples,

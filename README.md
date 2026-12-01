@@ -1,5 +1,7 @@
 # anc-fxlms
 
+[![CI](https://github.com/perc123/anc-fxlms/actions/workflows/ci.yml/badge.svg)](https://github.com/perc123/anc-fxlms/actions/workflows/ci.yml)
+
 A reproducible Active Noise Cancellation (ANC) DSP portfolio project, progressing from a fixed offline FIR controller through adaptive LMS/FxLMS algorithms to a real-time C++ implementation.
 
 ## Overview
@@ -11,6 +13,17 @@ reference ──► Controller ──► secondary path ──► anti-noise ─
                                                                + ──► residual (error mic)
                               primary path  ──► primary noise ─┘
 ```
+
+## Project status
+
+| Area | Status |
+| ---- | ------ |
+| Fixed FIR baseline and LMS (steps 1-2) | Done |
+| FxLMS with causality and phase-error sweeps (step 3) | Done |
+| Sensor-noise model and revised results | Done |
+| Controller benchmark (step 4) | Done |
+| C++ port: safety limits, block interface, real-time optimisation, parity and golden tests | Done |
+| Secondary-path measurement and live audio ANC (`realtime/`) | Next (placeholders only) |
 
 ## Project structure
 
@@ -46,8 +59,10 @@ experiments/          Experiment scripts (each reads a YAML config)
   step3_phase_error_sweep.py  FxLMS versus secondary-path phase error
                               (estimated-delay sweep at one tone)
   step4_benchmark.py          Comparative benchmark across controllers
+  bench_python_streaming.py   Timing of the Python streaming reference
   plotting.py                 Shared plotting helpers
-  post1_clip.py, post2_clip.py  Animated clips for write-ups (need ffmpeg;
+  post1_clip.py, post2_clip.py, post4_clip.py
+                              Animated clips for write-ups (need ffmpeg;
                               post2_clip.py also needs SciPy:
                               `pip install -e ".[clips]"`)
 
@@ -55,20 +70,23 @@ configs/              YAML configuration files (one per experiment run)
 tests/                pytest suite (Python, C++ CLI and C++ parity)
   golden/             Frozen golden vectors shared by Python and C++ tests
 cpp/                  C++ port of the FxLMS controller + S_hat filter (CMake)
-  include/, src/      anc::FxLMS library
+  include/, src/      anc::FxLMS, anc::History (mirrored history buffer)
+                      and anc::ScopedFlushDenormals
   tools/anc_cli.cpp   Command-line driver used by the parity tests
   tests/              C++ unit tests and golden-vector runner
-  bench/              Per-sample timing benchmark
+  bench/              bench_fxlms: ns/sample, safety overhead and
+                      block-time percentiles
 docs/                 algorithm_specification.md, results.md, figures/
 realtime/             Placeholders for secondary-path measurement and live
                       ANC (empty files, not implemented yet)
-.github/workflows/    CI: build the C++ port and run pytest
+.github/workflows/    CI: build the C++ port, run CTest and pytest
 results/              Generated outputs (gitignored)
 ```
 
 ## Installation
 
-Requires Python 3.11–3.13.
+Requires Python 3.11–3.13. The C++ port additionally needs CMake 3.16+ and
+a C++17 compiler.
 
 ```bash
 python -m venv .venv
@@ -97,95 +115,62 @@ python -m experiments.step4_benchmark
 
 ## Conventions
 
-Every controller in the project uses the same sign convention. The error
-(residual) is the sum of the unwanted noise and the anti-noise,
+The ANC controllers (`FixedFIRController`, `FxLMSController`, the streaming
+reference and the C++ port) share one sign convention. The error (residual)
+is the sum of the unwanted noise and the anti-noise,
 
 ```text
 e[n] = d[n] + y'[n]        w <- w - mu * e[n] * x[n]      (x' for FxLMS)
 ```
 
 so a converged filter produces the *negative* of the unwanted signal.
-`run_lms` follows this too: its filter converges to the negative of the
-path that generates the desired signal.
 
-## Results
+`run_lms` is the exception. It is a direct-error system-identification
+experiment with `e[n] = d[n] - y[n]` and `w <- w + mu * e[n] * x[n]`, so its
+weights converge to the path that generates d[n] (+P, not -P). See the
+[specification appendix](docs/algorithm_specification.md#appendix-direct-error-lms-not-ported).
 
-**A note on the attenuation figures.** Early simulations used an idealised,
-noise-free error sensor and reported values up to 255 dB. With a modelled
-60 dB sensor SNR, measured steady-state attenuation is about 60 dB (floor-limited), while the
-true acoustic residual lies about 73 dB below the disturbance. See
-[docs/results.md](docs/results.md#measurement-floor-true-vs-measured-attenuation)
-for the model, the revised conclusions and the limitations.
+## Key results
 
 All results use a 2 kHz sample rate and a 4-second mixture of 80, 120 and
 160 Hz tones plus white noise (std 0.03), a 32-tap controller, and a 0.5 s
-transient excluded from the evaluation.
-
-The causality and phase-error sweeps use their own signals and are described
-in their sections below.
+transient excluded from the evaluation. Step 4 is the mean over seeds 42-46
+on a held-out test signal.
 
 | Step | Method | Attenuation |
 | ---- | ------ | ----------- |
 | 1 | Fixed FIR, offline least squares | 24.5 dB |
 | 2 | LMS, direct error (no secondary path) | 15.4 dB |
 | 3 | FxLMS, mismatched S_hat | 18.8 dB |
-| 4 | Benchmark, 5 seeds, held-out test signal | see below |
+| 4 | Fixed FIR (benchmark) | 24.43 +/- 0.11 dB |
+| 4 | FxLMS, matched S_hat | 18.98 +/- 0.04 dB |
+| 4 | FxLMS, mismatched S_hat | 18.79 +/- 0.04 dB |
 
-Step 4 (mean +/- std over seeds 42-46):
+The Step 2 figure is not comparable to the others: it has no secondary path.
+These are measured with the modelled 60 dB error-sensor noise; the noise-free
+simulations reported values up to 255 dB that no real sensor could show.
 
-| Method | Attenuation |
-| ------ | ----------- |
-| Fixed FIR | 24.43 +/- 0.11 dB |
-| FxLMS, matched S_hat | 18.98 +/- 0.04 dB |
-| FxLMS, mismatched S_hat | 18.79 +/- 0.04 dB |
+Headline findings (details, tables and limitations in
+[docs/results.md](docs/results.md)):
 
-The mismatch costs only ~0.2 dB, so FxLMS tolerates the modeled error in the
-secondary-path estimate. The fixed FIR is better because it is a one-shot
-least-squares fit on the whole signal, whereas FxLMS pays a misadjustment
-cost for tracking with a small step size. The Step 2 figure is not
-comparable to the others: it has no secondary path.
+1. **Causality decides whether cancellation is possible.** With a negative
+   margin (primary delay minus secondary delay) attenuation is about 0 dB; from
+   margin 0 upward the true attenuation is about 72-73 dB.
+2. **The stability boundary is a phase condition.** FxLMS converged for S_hat
+   phase errors up to +/-67.5 degrees and diverged from +/-90 degrees, with or
+   without sensor noise.
+3. **A 60 dB sensor sets the measurable ceiling.** Measured attenuation
+   saturates near 59.6 dB while the true residual is about 73 dB below the
+   disturbance, so measured values are floor-limited.
+4. **The best LMS step size depends on the sensor.** mu = 0.10 noise-free,
+   0.05 at 60 dB SNR and 0.02 at 40 dB; the divergence boundary also moves down
+   with noise.
+5. **The C++ port is cheap.** At L = 32 it runs in about 13 ns/sample, 0.06%
+   of one sample period at 48 kHz.
 
-### Why Step 1 stops at ~24.5 dB
-
-The tones are cancelled almost completely (see `docs/figures/step1_psd.png`,
-where the three peaks drop by roughly 50 dB). The limit comes from the white
-noise. The primary path has no delay (its first tap is 0.80) while the
-secondary path adds 2 samples, so the controller would need to see two samples
-into the future to cancel the broadband part of the noise. A causal controller
-cannot, and the sinusoids are the only part predictable enough to cancel. The
-unpredictable noise through the primary path has an RMS of about 0.025 against
-a 0.52 total, which caps the attenuation near 26.5 dB. The fit also redistributes
-noise: the residual PSD is a few dB above the primary PSD between roughly 200
-and 600 Hz.
-
-### Step 3 causality sweep
-
-`step3_causality_sweep.py` runs FxLMS on white noise (no tones) with a
-2-sample secondary delay and varies the primary-path delay, so the causality
-margin (primary delay minus secondary delay) ranges from -2 to +4 samples,
-over 5 seeds. With a negative margin the anti-noise cannot arrive in time and
-attenuation is about 0 dB (0.01 +/- 0.03 dB). From a margin of 0 upward it is
-roughly 30 to 33 dB (33.3 dB at margin 0, 30.5 dB at +4).
-
-### Step 3 phase-error sweep
-
-`step3_phase_error_sweep.py` drives a single 125 Hz tone through a plant with
-an 8-sample secondary delay and a 12-sample primary delay (margin +4). The
-secondary-path estimate S_hat is given a delay from 0 to 16 samples, which
-produces phase errors from -180 to +180 degrees at 125 Hz, 5 seeds each. In
-this run every seed converged for phase errors from -67.5 to +67.5 degrees and
-every seed diverged at +/-90 degrees and beyond, consistent with the usual
-+/-90 degree stability limit of FxLMS.
-
-#### Note on large attenuation values
-
-The sweep uses a deterministic sinusoidal reference and no sensor noise, so
-the residual can become extremely small and the raw attenuation reaches well
-above 100 dB. Those numbers are not achievable physical ANC performance. The
-figure `docs/figures/step3_phase_error_sweep.png` clips the plotted
-attenuation at 60 dB and labels this as a visualization limit. The unclipped
-measurements remain in `results/step3_phase_error_sweep/per_seed_results.csv`
-for reproducibility.
+The mismatch in Step 3 costs only about 0.2 dB, and the fixed FIR beats FxLMS
+because it is a one-shot least-squares fit rather than a small-step-size
+tracker.
 
 ## C++ port
 
@@ -204,11 +189,31 @@ updates in the same step, so its y[n] uses weights one update older; it has the
 same stability window, and `tests/test_streaming_phase_sweep.py` checks that
 the streaming path reproduces it.
 
-Safety: the controller latches on the first fault (non-finite input, error
+**Interface.** `process_block(x, e, y, n)` is defined as n consecutive
+`process()` calls and is bit-identical to them.
+
+**Safety.** The controller latches on the first fault (non-finite input, error
 above `max_abs_error`, non-finite or oversized weights, non-finite output) and
 returns 0 until `reset()`. Both limits are optional and disabled by default.
-Python and C++ use the same fault names. See
+The update is validated before it is applied, so a rejected update leaves the
+weights unchanged. Python and C++ use the same fault names. See
 [docs/algorithm_specification.md](docs/algorithm_specification.md), section 8.1.
+
+**Real time.** `process()` and `process_block()` never allocate and never
+throw. Use one `ScopedFlushDenormals` guard per callback so subnormal values
+cannot slow the loop down (on x86 the penalty was 5.7x in a stress test); it
+is a no-op on unsupported platforms:
+
+```cpp
+void audio_callback(const float* x, const float* e, float* y, std::size_t n) {
+    anc::ScopedFlushDenormals no_denormals;   // once per callback
+    controller.process_block(x, e, y, n);
+}
+```
+
+**Precision.** The C++ port uses float32; its dot products use eight
+interleaved partial sums, so results differ from the float64 Python reference
+at the 1e-7 level (see Golden vectors and parity, and specification section 7).
 
 ### Build and test
 
@@ -232,7 +237,15 @@ cpp/build/anc_cli --input tests/golden/short_debug/input.csv \
 
 It prints `fault=<name> fault_sample=<n> samples=<n>`. Exit codes: 0 ok,
 1 runtime error, 2 usage error, 3 controller fault (outputs are still
-written). `cpp/build/bench_fxlms` reports nanoseconds per sample.
+written).
+
+### Benchmark
+
+`cpp/build/bench_fxlms` (build in Release mode) reports, for filter lengths
+8 to 256, the median ns/sample of the protected controller, the cost of the
+safety checks against an unprotected loop, the real-time load at 48 kHz, and
+the p99 and maximum time of a 64-sample block. Results and the optimisation
+history are in [docs/results.md](docs/results.md#c-performance).
 
 ### Golden vectors and parity
 
@@ -251,12 +264,13 @@ contract: regenerate them only deliberately, with
 ## Tests
 
 ```bash
-pytest
+pytest                                           # Python, C++ CLI and parity
+ctest --test-dir cpp/build --output-on-failure   # C++ unit and golden tests
 ```
 
-The suite includes the C++ parity and CLI tests, which build `anc_cli` with
-CMake in a temporary directory and are skipped when `cmake` is not installed.
-CI runs the same `pytest` after building the C++ port.
+The pytest suite includes the C++ parity and CLI tests, which build `anc_cli`
+with CMake in a temporary directory and are skipped when `cmake` is not
+installed. CI runs both suites.
 
 ## Experiment steps
 
@@ -269,8 +283,10 @@ CI runs the same `pytest` after building the C++ port.
 | 3 | FxLMS phase-error sweep | `configs/step3_phase_error_sweep.yaml` |
 | 4 | Benchmark | `configs/benchmark.yaml` |
 
-Additional configs: `step2_lms_step_size_sweep*.yaml` (step-size sweeps at
-several SNRs), `step2_lms_unstable.yaml` and `step2_signal_variants.yaml`.
+Additional configs: `step2_lms_step_size_sweep*.yaml` (coarse and refined
+step-size sweeps, plus `_snr40` and `_snr60` variants), the `_snr60` variants of
+the causality and phase-error sweeps, `step2_lms_unstable.yaml` and
+`step2_signal_variants.yaml`.
 
 ## Further reading
 

@@ -127,14 +127,15 @@ The caller supplies e[n], which reflects outputs up to y[n−1].
 | Python (both) | float64 | NumPy dot product |
 | C++ | float32 | eight interleaved partial sums, combined pairwise (`dot()` in `fxlms.cpp`) |
 
-**Precision decision (open).** The C++ port currently uses float32. Rationale:
-measured on the golden vectors, float32 drift from float64 is −106 to −110 dB relative
-to RMS(y), about 45 dB below the 60 dB sensor floor assumed in the results,
-and steady-state weight updates exceed the float32 resolution at the largest
-weight by about 1300×, so adaptation does not stall. float32 matches typical
-real-time audio APIs and embedded FPUs. The choice should be revisited if the
-code targets offline analysis, or if μ or the residual level drop by about
-three orders of magnitude.
+**Precision decision: float32.** Measured on the golden vectors, float32
+drift from float64 is −106 to −110 dB relative to RMS(y), about 45 dB below
+the 60 dB sensor floor assumed in the results, and steady-state weight
+updates exceed the float32 resolution at the largest weight by about 1300×,
+so adaptation does not stall. float32 matches typical real-time audio APIs
+and embedded FPUs, and a 128-bit SIMD register holds 4 float32 values
+against 2 float64, which the 8-lane dot products rely on (12.9 ns/sample at
+L = 32 on an Apple M4). Revisit if the code targets offline analysis, or if
+μ or the residual level drop by about three orders of magnitude.
 
 Parity test (`tests/test_cpp_parity.py`), open loop: Python simulates the
 closed loop once in float64 and records (x, e). Both implementations are
