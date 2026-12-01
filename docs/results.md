@@ -222,3 +222,26 @@ roughly independent of L: it is dominated by per-call interpreter overhead.
 The maximum block time is not reported as an algorithm property: on a
 desktop OS a normal thread has no scheduling guarantee, so the maximum
 reflects preemption, not the controller.
+
+### After real-time optimisation
+
+Mirrored history buffers, 8-lane dot products and validate-then-commit
+safety checks. Same machine and settings as above; median of two runs.
+
+| L | Before (ns/sample) | After (ns/sample) | Speed-up | Load @ 48 kHz |
+|---|---|---|---|---|
+| 8 | 23.0 | 11.8 | 2.0× | 0.06% |
+| 32 | 56.9 | 12.9 | 4.4× | 0.06% |
+| 128 | 215.6 | 34.5 | 6.2× | 0.17% |
+| 256 | 431.4 | 65.0 | 6.6× | 0.31% |
+
+Safety checks cost 14 ns/sample at L = 128 and 29 ns at L = 256
+(one extra pass over the weights for the candidate norm).
+
+C++ vs Python float32 agreement on the golden vectors improved from
+7.2e-7 to 3.6e-7 (tone_mixture, max |Δy|).
+
+Denormal stress (L = 32, signals scaled by 1e-38): no measurable penalty
+on this machine (Apple Silicon, 13.1 ns/sample with and without
+flush-to-zero). On an x86 test machine the same benchmark showed
+148 → 26 ns/sample, a 5.7× penalty removed by `ScopedFlushDenormals`.
